@@ -9,6 +9,7 @@ import 'ble_message_parser.dart';
 import 'performance_service.dart';
 import 'performance_dashboard.dart';
 import 'overall_performance.dart';
+import 'login_page.dart'; 
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -35,7 +36,7 @@ class MyApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: const BluetoothPage(),
+      home: const LoginPage(),
     );
   }
 }

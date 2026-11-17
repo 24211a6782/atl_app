@@ -1,0 +1,104 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userProfile(userId) {
+      return get(/databases/$(database)/documents/users/$(userId)).data;
+    }
+
+    function isAdmin() {
+      return signedIn()
+          && userProfile(request.auth.uid).get('role', '') == 'admin'
+          && userProfile(request.auth.uid).get('status', 'active') != 'inactive'
+          && userProfile(request.auth.uid).get('status', 'active') != 'disabled';
+    }
+
+    function isCaretaker() {
+      return signedIn()
+          && userProfile(request.auth.uid).get('role', '') == 'caretaker'
+          && userProfile(request.auth.uid).get('status', 'active') != 'inactive'
+          && userProfile(request.auth.uid).get('status', 'active') != 'disabled';
+    }
+
+    function isParent() {
+      return signedIn()
+          && userProfile(request.auth.uid).get('role', '') == 'parent'
+          && userProfile(request.auth.uid).get('status', 'active') != 'inactive'
+          && userProfile(request.auth.uid).get('status', 'active') != 'disabled';
+    }
+
+    match /users/{userId} {
+      allow get: if signedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /children/{childId} {
+      allow get, list: if isAdmin()
+          || (isCaretaker() && resource.data.caretakerId == request.auth.uid)
+          || (isParent() && resource.data.parentId == request.auth.uid);
+      allow create, update: if isAdmin();
+      allow delete: if false;
+
+      match /sessions/{sessionId} {
+        allow read, write: if isAdmin()
+            || (isCaretaker() && get(/databases/$(database)/documents/children/$(childId)).data.caretakerId == request.auth.uid)
+            || (isParent() && get(/databases/$(database)/documents/children/$(childId)).data.parentId == request.auth.uid);
+
+        match /patterns/{patternId} {
+          allow read, write: if isAdmin()
+              || (isCaretaker() && get(/databases/$(database)/documents/children/$(childId)).data.caretakerId == request.auth.uid)
+              || (isParent() && get(/databases/$(database)/documents/children/$(childId)).data.parentId == request.auth.uid);
+        }
+      }
+    }
+
+    match /sessions/{sessionId} {
+      function canAccessSession(data) {
+        return isAdmin()
+            || (isCaretaker()
+              && data.get('caretakerId', null) == request.auth.uid
+              && (data.get('childId', null) == null
+                || (data.get('childId', null) is string
+                  && get(/databases/$(database)/documents/children/$(data.get('childId', null))).data.caretakerId == request.auth.uid)))
+            || (isParent()
+              && data.get('childId', null) is string
+              && get(/databases/$(database)/documents/children/$(data.get('childId', null))).data.parentId == request.auth.uid);
+      }
+
+      allow get, list: if canAccessSession(resource.data);
+      allow create: if isAdmin()
+          || (isCaretaker()
+              && request.resource.data.caretakerId == request.auth.uid
+              && request.resource.data.status == 'active'
+              && (!('childId' in request.resource.data)
+                  || get(/databases/$(database)/documents/children/$(request.resource.data.childId)).data.caretakerId == request.auth.uid));
+      allow update: if canAccessSession(resource.data)
+          && request.resource.data.get('caretakerId', null) == resource.data.get('caretakerId', null)
+          && request.resource.data.get('childId', null) == resource.data.get('childId', null);
+      allow delete: if false;
+
+      match /buttonResponses/{responseId} {
+        allow read, write: if canAccessSession(get(/databases/$(database)/documents/sessions/$(sessionId)).data);
+      }
+
+      match /patterns/{patternId} {
+        allow read, write: if canAccessSession(get(/databases/$(database)/documents/sessions/$(sessionId)).data);
+      }
+    }
+
+    match /games/{gameId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.active == true);
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

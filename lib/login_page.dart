@@ -491,27 +491,40 @@ class _LoginPageState extends State<LoginPage> {
 
           const SizedBox(height: 10),
 
-          Row(
+          Column(
             children: [
-              Expanded(
-                child: _roleButton(
-                  UserRole.caretaker,
-                  Icons.medical_services_outlined,
-                  'Caretaker',
+                Row(
+                children: [
+                    Expanded(
+                    child: _roleButton(
+                        UserRole.caretaker,
+                        Icons.medical_services_outlined,
+                        'Caretaker',
+                    ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                    child: _roleButton(
+                        UserRole.parent,
+                        Icons.family_restroom,
+                        'Parent',
+                    ),
+                    ),
+                ],
                 ),
-              ),
 
-              const SizedBox(width: 12),
+                const SizedBox(height: 12),
 
-              Expanded(
+                SizedBox(
+                width: double.infinity,
                 child: _roleButton(
-                  UserRole.parent,
-                  Icons.family_restroom,
-                  'Parent',
+                    UserRole.admin,
+                    Icons.admin_panel_settings_outlined,
+                    'Admin',
                 ),
-              ),
+                ),
             ],
-          ),
+            ),
 
           const SizedBox(height: 20),
 

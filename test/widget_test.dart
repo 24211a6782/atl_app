@@ -5,26 +5,51 @@
 // gestures. You can also use WidgetTester to find child widgets in the widget
 // tree, read text, and verify that the values of widget properties are correct.
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:atl_app/main.dart';
+import 'package:atl_app/ble_message_parser.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  test('parses a mode message', () {
+    expect(BleMessageParser.parse('MODE|2'), {
+      'type': 'MODE',
+      'mode': 2,
+    });
+  });
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+  test('parses button response fields', () {
+    expect(
+      BleMessageParser.parse(
+        'BUTTON|Mode:2|Button:5|Correct:1|ResponseTime:2473',
+      ),
+      {
+        'type': 'BUTTON',
+        'mode': 2,
+        'button': 5,
+        'correct': true,
+        'responseTime': 2473,
+      },
+    );
+  });
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  test('parses level performance and strips units', () {
+    expect(
+      BleMessageParser.parse(
+        'LEVEL PERFORMANCE|Mode: 2, Total Patterns: 5, '
+        'Total Attempts: 20, Correct Attempts: 18, '
+        'Wrong Attempts: 2, Accuracy: 90.0%, '
+        'Total Completion Time: 98 seconds',
+      ),
+      {
+        'type': 'LEVEL_PERFORMANCE',
+        'Mode': 2,
+        'Total Patterns': 5,
+        'Total Attempts': 20,
+        'Correct Attempts': 18,
+        'Wrong Attempts': 2,
+        'Accuracy': 90.0,
+        'Total Completion Time': 98,
+      },
+    );
   });
 }

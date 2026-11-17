@@ -1,4 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 
 class PerformanceService {
   final FirebaseFirestore _firestore =
@@ -6,10 +8,14 @@ class PerformanceService {
 
   DocumentReference<Map<String, dynamic>>? _sessionRef;
 
-  // Current session information
+  // ---------------------------------------------------------
+  // CURRENT SESSION INFORMATION
+  // ---------------------------------------------------------
+
   String? _childId;
   String? _caretakerId;
   String? _gameId;
+  String? _gameName;
 
   // ---------------------------------------------------------
   // START A NEW SESSION
@@ -18,16 +24,11 @@ class PerformanceService {
   Future<void> startSession({
     required int mode,
     required String deviceName,
-
-    // These are optional for now so that the existing
-    // BLE/game code continues to work.
-    //
-    // The caretaker game flow will provide them later.
     String? childId,
     String? caretakerId,
     String? gameId,
+    String? gameName,
   }) async {
-    // Don't create another session if one is already active.
     if (_sessionRef != null) {
       print(
         'Firestore: Session already active: ${_sessionRef!.id}',
@@ -35,12 +36,9 @@ class PerformanceService {
       return;
     }
 
-    _childId = childId;
-    _caretakerId = caretakerId;
-    _gameId = gameId;
-
-    _sessionRef =
-        _firestore.collection('sessions').doc();
+    final effectiveCaretakerId =
+      caretakerId ?? FirebaseAuth.instance.currentUser?.uid;
+    final sessionRef = _firestore.collection('sessions').doc();
 
     final sessionData = <String, dynamic>{
       'mode': mode,
@@ -49,42 +47,49 @@ class PerformanceService {
       'status': 'active',
     };
 
-    // Add child/caretaker/game only when available.
     if (childId != null && childId.isNotEmpty) {
       sessionData['childId'] = childId;
     }
 
-    if (caretakerId != null && caretakerId.isNotEmpty) {
-      sessionData['caretakerId'] = caretakerId;
+    if (effectiveCaretakerId != null && effectiveCaretakerId.isNotEmpty) {
+      sessionData['caretakerId'] = effectiveCaretakerId;
     }
 
     if (gameId != null && gameId.isNotEmpty) {
       sessionData['gameId'] = gameId;
     }
 
-    await _sessionRef!.set(sessionData);
+    if (gameName != null && gameName.isNotEmpty) {
+      sessionData['gameName'] = gameName;
+    }
 
-    print(
-      'Firestore: Session started: ${_sessionRef!.id}',
+    await sessionRef.set(sessionData);
+    _sessionRef = sessionRef;
+    _childId = childId;
+    _caretakerId = effectiveCaretakerId;
+    _gameId = gameId;
+    _gameName = gameName;
+  }
+
+  Future<void> createTestSession() async {
+    final sessionRef =
+        _firestore.collection('sessions').doc();
+
+    await sessionRef.set({
+      'childId': 'YOUR_CHILD_ID',
+      'caretakerId': 'YOUR_CARETAKER_ID',
+      'gameId': 'YOUR_GAME_ID',
+      'gameName': 'Test Game',
+      'mode': 1,
+      'deviceName': 'Test Device',
+      'startedAt': FieldValue.serverTimestamp(),
+      'status': 'completed',
+      'endedAt': FieldValue.serverTimestamp(),
+    });
+
+    debugPrint(
+      'TEST SESSION CREATED: ${sessionRef.id}',
     );
-
-    if (childId != null) {
-      print(
-        'Firestore: Child: $childId',
-      );
-    }
-
-    if (caretakerId != null) {
-      print(
-        'Firestore: Caretaker: $caretakerId',
-      );
-    }
-
-    if (gameId != null) {
-      print(
-        'Firestore: Game: $gameId',
-      );
-    }
   }
 
   // ---------------------------------------------------------
@@ -98,7 +103,7 @@ class PerformanceService {
     required int responseTime,
   }) async {
     if (_sessionRef == null) {
-      print(
+      debugPrint(
         'Firestore: No active session.',
       );
       return;
@@ -115,7 +120,7 @@ class PerformanceService {
           FieldValue.serverTimestamp(),
     });
 
-    print(
+    debugPrint(
       'Firestore: Button response saved.',
     );
   }
@@ -128,35 +133,35 @@ class PerformanceService {
     Map<String, dynamic> data,
   ) async {
     if (_sessionRef == null) {
-      print(
+      debugPrint(
         'Firestore: No active session.',
       );
       return;
     }
 
-    final patternNumber =
+    final dynamic patternNumber =
         data['Pattern'];
 
-    final mode =
+    final dynamic mode =
         data['Mode'];
 
-    final totalAttempts =
+    final dynamic totalAttempts =
         data['Total Attempts'];
 
-    final correctAttempts =
+    final dynamic correctAttempts =
         data['Correct Attempts'];
 
-    final wrongAttempts =
+    final dynamic wrongAttempts =
         data['Wrong Attempts'];
 
-    final accuracy =
+    final dynamic accuracy =
         data['Accuracy'];
 
-    final completionTime =
+    final dynamic completionTime =
         data['Completion Time'];
 
     if (patternNumber == null) {
-      print(
+      debugPrint(
         'Firestore: Pattern number missing.',
       );
       return;
@@ -179,7 +184,7 @@ class PerformanceService {
           FieldValue.serverTimestamp(),
     });
 
-    print(
+    debugPrint(
       'Firestore: Pattern performance saved.',
     );
   }
@@ -192,51 +197,62 @@ class PerformanceService {
     Map<String, dynamic> data,
   ) async {
     if (_sessionRef == null) {
-      print(
+      debugPrint(
         'Firestore: No active session.',
       );
       return;
     }
 
-    final mode =
+    final dynamic mode =
         data['Mode'];
 
-    final totalPatterns =
+    final dynamic totalPatterns =
         data['Total Patterns'];
 
-    final totalAttempts =
+    final dynamic totalAttempts =
         data['Total Attempts'];
 
-    final correctAttempts =
+    final dynamic correctAttempts =
         data['Correct Attempts'];
 
-    final wrongAttempts =
+    final dynamic wrongAttempts =
         data['Wrong Attempts'];
 
-    final accuracy =
+    final dynamic accuracy =
         data['Accuracy'];
 
-    final totalCompletionTime =
+    final dynamic totalCompletionTime =
         data['Total Completion Time'];
 
+    // -------------------------------------------------------
+    // Store a summary inside the session.
+    // -------------------------------------------------------
+
+    final Map<String, dynamic> levelPerformance = {
+      'mode': mode,
+      'totalPatterns': totalPatterns,
+      'totalAttempts': totalAttempts,
+      'correctAttempts': correctAttempts,
+      'wrongAttempts': wrongAttempts,
+      'accuracy': accuracy,
+      'totalCompletionTime': totalCompletionTime,
+
+      // Preserve the complete parsed performance payload.
+      'rawData': Map<String, dynamic>.from(data),
+    };
+
     await _sessionRef!.set({
-      'levelPerformance': {
-        'mode': mode,
-        'totalPatterns': totalPatterns,
-        'totalAttempts': totalAttempts,
-        'correctAttempts':
-            correctAttempts,
-        'wrongAttempts':
-            wrongAttempts,
-        'accuracy': accuracy,
-        'totalCompletionTime':
-            totalCompletionTime,
-      },
+      'levelPerformance': levelPerformance,
+
+      // This allows the Admin/Caretaker analytics
+      // to quickly identify completed sessions.
       'completedAt':
           FieldValue.serverTimestamp(),
+
+      'status': 'completed',
     }, SetOptions(merge: true));
 
-    print(
+    debugPrint(
       'Firestore: Level performance saved.',
     );
   }
@@ -247,28 +263,61 @@ class PerformanceService {
 
   Future<void> endSession() async {
     if (_sessionRef == null) {
-      print(
+      debugPrint(
         'Firestore: No active session to end.',
       );
       return;
     }
 
-    await _sessionRef!.set({
+    final DocumentReference<Map<String, dynamic>>
+        session = _sessionRef!;
+
+    await session.set({
       'endedAt':
           FieldValue.serverTimestamp(),
       'status': 'completed',
     }, SetOptions(merge: true));
 
-    print(
-      'Firestore: Session ended.',
+    debugPrint(
+      'Firestore: Session ended: ${session.id}',
     );
 
+    // Clear local session information.
     _sessionRef = null;
-
     _childId = null;
     _caretakerId = null;
     _gameId = null;
+    _gameName = null;
   }
+
+  // ---------------------------------------------------------
+  // SET SESSION CONTEXT
+  // ---------------------------------------------------------
+  //
+  // This will be useful later when the caretaker selects:
+  //
+  // Child → Play Game → Select Game → Connect
+  //
+  // We can set the child/caretaker/game before starting
+  // the actual BLE session.
+  // ---------------------------------------------------------
+
+  void setSessionContext({
+    String? childId,
+    String? caretakerId,
+    String? gameId,
+    String? gameName,
+  }) {
+    _childId = _cleanValue(childId);
+    _caretakerId = _cleanValue(caretakerId);
+    _gameId = _cleanValue(gameId);
+    _gameName = _cleanValue(gameName);
+
+    debugPrint(
+      'Firestore: Session context updated.',
+    );
+  }
+
   // ---------------------------------------------------------
   // CURRENT SESSION
   // ---------------------------------------------------------
@@ -291,5 +340,27 @@ class PerformanceService {
 
   String? get currentGameId {
     return _gameId;
+  }
+
+  String? get currentGameName {
+    return _gameName;
+  }
+
+  // ---------------------------------------------------------
+  // HELPER
+  // ---------------------------------------------------------
+
+  String? _cleanValue(String? value) {
+    if (value == null) {
+      return null;
+    }
+
+    final String cleaned = value.trim();
+
+    if (cleaned.isEmpty) {
+      return null;
+    }
+
+    return cleaned;
   }
 }
