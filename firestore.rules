@@ -2,10 +2,18 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // =========================================================
+    // HELPER FUNCTIONS
+    // =========================================================
+
     function signedIn() {
       return request.auth != null;
     }
 
+    // Fetches the caller's Firestore user profile.
+    // Role and status are set exclusively by Cloud Functions
+    // (Admin SDK). Clients cannot write to users/{uid}.
     function userProfile(userId) {
       return get(/databases/$(database)/documents/users/$(userId)).data;
     }
@@ -31,71 +39,239 @@ service cloud.firestore {
           && userProfile(request.auth.uid).get('status', 'active') != 'disabled';
     }
 
+    // =========================================================
+    // users/{userId}
+    //
+    // get  — own profile (auth_service.dart login) or admin
+    // list — admin only (getCaretakers, getParents)
+    // write — always false; all user mutations go through
+    //         Cloud Functions (createCaretakerAccount,
+    //         updateCaretakerName, setCaretakerStatus).
+    //         This makes role self-escalation impossible.
+    // =========================================================
+
     match /users/{userId} {
-      allow get: if signedIn() && (request.auth.uid == userId || isAdmin());
-      allow list: if isAdmin();
+      allow get:                    if signedIn() && (request.auth.uid == userId || isAdmin());
+      allow list:                   if isAdmin();
       allow create, update, delete: if false;
     }
+
+    // =========================================================
+    // children/{childId}
+    //
+    // get / list — admin, assigned caretaker, or assigned parent
+    // create / update — admin only (admin_service.dart)
+    // delete — always false; soft-delete via status:'inactive'
+    // =========================================================
 
     match /children/{childId} {
       allow get, list: if isAdmin()
           || (isCaretaker() && resource.data.caretakerId == request.auth.uid)
-          || (isParent() && resource.data.parentId == request.auth.uid);
+          || (isParent()    && resource.data.parentId    == request.auth.uid);
       allow create, update: if isAdmin();
-      allow delete: if false;
+      allow delete:         if false;
+
+      // -------------------------------------------------------
+      // children/{childId}/sessions — LEGACY PATH (not used)
+      //
+      // The original FirestoreService wrote here. All active
+      // code uses the top-level /sessions collection instead
+      // (performance_service.dart). These rules are retained
+      // in case FirestoreService is re-enabled.
+      //
+      // Parents: read-only. Write is restricted to admin and
+      // the assigned caretaker to prevent parent data tampering
+      // even on this unused path.
+      // -------------------------------------------------------
 
       match /sessions/{sessionId} {
-        allow read, write: if isAdmin()
+        allow read: if isAdmin()
             || (isCaretaker() && get(/databases/$(database)/documents/children/$(childId)).data.caretakerId == request.auth.uid)
-            || (isParent() && get(/databases/$(database)/documents/children/$(childId)).data.parentId == request.auth.uid);
+            || (isParent()    && get(/databases/$(database)/documents/children/$(childId)).data.parentId    == request.auth.uid);
+        allow create, update: if isAdmin()
+            || (isCaretaker() && get(/databases/$(database)/documents/children/$(childId)).data.caretakerId == request.auth.uid);
+        allow delete: if false;
 
         match /patterns/{patternId} {
-          allow read, write: if isAdmin()
+          allow read: if isAdmin()
               || (isCaretaker() && get(/databases/$(database)/documents/children/$(childId)).data.caretakerId == request.auth.uid)
-              || (isParent() && get(/databases/$(database)/documents/children/$(childId)).data.parentId == request.auth.uid);
+              || (isParent()    && get(/databases/$(database)/documents/children/$(childId)).data.parentId    == request.auth.uid);
+          allow create, update: if isAdmin()
+              || (isCaretaker() && get(/databases/$(database)/documents/children/$(childId)).data.caretakerId == request.auth.uid);
+          allow delete: if false;
         }
       }
     }
 
+    // =========================================================
+    // sessions/{sessionId}  — ACTIVE schema
+    //
+    // This is the collection written by performance_service.dart.
+    // =========================================================
+
     match /sessions/{sessionId} {
+
+      // canAccessSession evaluates read/update access on an
+      // existing session document (resource.data or a fetched doc).
+      //
+      // admin    — full access
+      // caretaker — must be the session's recorded caretaker AND
+      //             (if childId is present) must still be the
+      //             child's assigned caretaker
+      // parent   — child must be present and parent must match
+      //            the child's parentId (read-only; no update path
+      //            grants parents write access via this function)
       function canAccessSession(data) {
         return isAdmin()
             || (isCaretaker()
-              && data.get('caretakerId', null) == request.auth.uid
-              && (data.get('childId', null) == null
-                || (data.get('childId', null) is string
-                  && get(/databases/$(database)/documents/children/$(data.get('childId', null))).data.caretakerId == request.auth.uid)))
+                && data.get('caretakerId', null) == request.auth.uid
+                && (data.get('childId', null) == null
+                    || (data.get('childId', null) is string
+                        && get(/databases/$(database)/documents/children/$(data.get('childId', null))).data.caretakerId == request.auth.uid)))
             || (isParent()
-              && data.get('childId', null) is string
-              && get(/databases/$(database)/documents/children/$(data.get('childId', null))).data.parentId == request.auth.uid);
+                && data.get('childId', null) is string
+                && get(/databases/$(database)/documents/children/$(data.get('childId', null))).data.parentId == request.auth.uid);
       }
 
+      // READ
+      // admin, owning caretaker, child's parent — all read-only
+      // for parents (no update or create path grants them writes).
       allow get, list: if canAccessSession(resource.data);
+
+      // CREATE
+      // PerformanceService.startSession() uses set() to create a
+      // new document with an auto-generated ID.
+      // Caretaker requirements:
+      //   • caretakerId must equal the caller's own UID
+      //   • status must be 'active' (never create a completed session)
+      //   • if childId is present, the child must be assigned to this caretaker
       allow create: if isAdmin()
           || (isCaretaker()
               && request.resource.data.caretakerId == request.auth.uid
               && request.resource.data.status == 'active'
               && (!('childId' in request.resource.data)
                   || get(/databases/$(database)/documents/children/$(request.resource.data.childId)).data.caretakerId == request.auth.uid));
-      allow update: if canAccessSession(resource.data)
-          && request.resource.data.get('caretakerId', null) == resource.data.get('caretakerId', null)
-          && request.resource.data.get('childId', null) == resource.data.get('childId', null);
+
+      // UPDATE
+      // Two app calls trigger this rule — both use set(merge:true):
+      //
+      //   saveLevelPerformance() — merges {levelPerformance, completedAt,
+      //                            status:'completed'} while session is active
+      //   endSession()           — merges {endedAt, status:'completed'} which
+      //                            may run AFTER saveLevelPerformance() has
+      //                            already set status:'completed'
+      //
+      // Caretaker update conditions (all must pass):
+      //   1. canAccessSession — caller is the recorded caretaker and child
+      //                         is still assigned to them
+      //   2. caretakerId immutable — prevents ownership transfer
+      //   3. childId immutable     — prevents child reassignment
+      //   4. Completed-session guard:
+      //        • if status is NOT yet 'completed': any compliant update is allowed
+      //          (covers saveLevelPerformance() and any active-session merge)
+      //        • if status IS already 'completed': the merge may only touch
+      //          the fields ['endedAt', 'status'], and status must remain
+      //          'completed' (covers the endSession() call that follows
+      //          saveLevelPerformance(), while blocking re-writes to
+      //          levelPerformance or any other historical field)
+      //
+      // Parents: never granted update access (isParent() satisfies neither
+      //          isAdmin() nor isCaretaker(), so this rule always denies them).
+      allow update: if isAdmin()
+          || (isCaretaker()
+              && canAccessSession(resource.data)
+              && request.resource.data.get('caretakerId', null) == resource.data.get('caretakerId', null)
+              && request.resource.data.get('childId',    null) == resource.data.get('childId',    null)
+              && (resource.data.get('status', '') != 'completed'
+                  || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['endedAt', 'status'])
+                      && request.resource.data.get('status', '') == 'completed')));
+
+      // DELETE — never allowed from the client
       allow delete: if false;
+
+      // -------------------------------------------------------
+      // sessions/{sessionId}/buttonResponses
+      //
+      // Write path: PerformanceService.saveButtonResponse()
+      //   SDK call: .collection('buttonResponses').add({...})
+      //   Rule type: CREATE (add = create with auto-generated ID)
+      //   No update or delete is ever performed by the app.
+      //
+      // Security:
+      //   • Only the owning active-session caretaker may create.
+      //   • Writes are blocked once the session is completed
+      //     (status != 'active') to prevent backdating responses.
+      //   • update and delete are explicitly denied for all callers.
+      //   • Parents: read-only.
+      // -------------------------------------------------------
 
       match /buttonResponses/{responseId} {
-        allow read, write: if canAccessSession(get(/databases/$(database)/documents/sessions/$(sessionId)).data);
+        allow read: if canAccessSession(
+            get(/databases/$(database)/documents/sessions/$(sessionId)).data);
+
+        allow create: if isAdmin()
+            || (isCaretaker()
+                && canAccessSession(get(/databases/$(database)/documents/sessions/$(sessionId)).data)
+                && get(/databases/$(database)/documents/sessions/$(sessionId)).data.get('status', '') == 'active');
+
+        allow update, delete: if false;
       }
+
+      // -------------------------------------------------------
+      // sessions/{sessionId}/patterns
+      //
+      // Write path: PerformanceService.savePatternPerformance()
+      //   SDK call: .collection('patterns').doc('pattern_N').set({...})
+      //   Rule type: CREATE on first write to 'pattern_N';
+      //              UPDATE (full overwrite) if the ESP32 re-sends
+      //              the same pattern number within the same session.
+      //   Both create and update must be allowed.
+      //   No delete is ever performed by the app.
+      //
+      // Security:
+      //   • Only the owning active-session caretaker may write.
+      //   • Writes are blocked once the session is completed
+      //     (status != 'active') to prevent post-game data injection.
+      //   • delete is explicitly denied for all callers.
+      //   • Parents: read-only.
+      // -------------------------------------------------------
 
       match /patterns/{patternId} {
-        allow read, write: if canAccessSession(get(/databases/$(database)/documents/sessions/$(sessionId)).data);
+        allow read: if canAccessSession(
+            get(/databases/$(database)/documents/sessions/$(sessionId)).data);
+
+        allow create, update: if isAdmin()
+            || (isCaretaker()
+                && canAccessSession(get(/databases/$(database)/documents/sessions/$(sessionId)).data)
+                && get(/databases/$(database)/documents/sessions/$(sessionId)).data.get('status', '') == 'active');
+
+        allow delete: if false;
       }
     }
 
+    // =========================================================
+    // games/{gameId}
+    //
+    // read — admin (all games) or any signed-in user (active only)
+    //        CaretakerGamesPage uses AdminService.getGames() which
+    //        queries .where('active', isEqualTo: true). This filter
+    //        must be present in all non-admin list queries or the
+    //        query will be denied (Firestore cannot verify the rule
+    //        condition without the matching query filter).
+    // create / update — admin only (addGame, disableGame)
+    // delete — always false; soft-disable via active:false
+    // =========================================================
+
     match /games/{gameId} {
-      allow read: if isAdmin() || (signedIn() && resource.data.active == true);
+      allow read:           if isAdmin() || (signedIn() && resource.data.active == true);
       allow create, update: if isAdmin();
-      allow delete: if false;
+      allow delete:         if false;
     }
+
+    // =========================================================
+    // CATCH-ALL DENY
+    // Any collection not explicitly matched above is denied.
+    // =========================================================
 
     match /{document=**} {
       allow read, write: if false;

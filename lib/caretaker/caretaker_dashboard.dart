@@ -7,6 +7,7 @@ import '../ble_message_parser.dart';
 import '../ble_service.dart';
 import '../performance_service.dart';
 import '../login_page.dart';
+import 'pattern_matching_trend_dashboard.dart';
 
 class CaretakerDashboard extends StatefulWidget {
   final Map<String, dynamic> profile;
@@ -726,7 +727,13 @@ class CaretakerChildPage extends StatelessWidget {
               );
             }
 
-            final sessions = snapshot.data?.docs ?? [];
+            final rawDocs = snapshot.data?.docs ?? [];
+            final sessions =
+                List<QueryDocumentSnapshot<Map<String, dynamic>>>.from(rawDocs)
+                  ..sort((a, b) => CaretakerSessionCard.compareByStartedAtDesc(
+                        a.data(),
+                        b.data(),
+                      ));
 
             return SingleChildScrollView(
               padding: const EdgeInsets.all(24),
@@ -749,8 +756,34 @@ class CaretakerChildPage extends StatelessWidget {
 
                   if (sessions.isEmpty)
                     _buildNoSessions()
-                  else
+                  else ...[
                     _buildPerformanceOverview(sessions),
+                    const SizedBox(height: 30),
+                    const Text(
+                      'Visual Performance Trends',
+                      style: TextStyle(
+                        fontSize: 23,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Pattern Matching progress over time by difficulty mode',
+                      style: TextStyle(
+                        color: Colors.black54,
+                        fontSize: 14,
+                      ),
+                    ),
+                    const SizedBox(height: 15),
+                    PatternMatchingTrendDashboard(
+                      sessions: sessions
+                          .map((s) => {
+                                'id': s.id,
+                                ...s.data(),
+                              })
+                          .toList(),
+                    ),
+                  ],
 
                   const SizedBox(height: 30),
 
@@ -768,8 +801,8 @@ class CaretakerChildPage extends StatelessWidget {
                     _buildNoSessions()
                   else
                     ...sessions.map(
-                      (session) => _buildSessionCard(
-                        session.data(),
+                      (session) => CaretakerSessionCard(
+                        data: session.data(),
                       ),
                     ),
 
@@ -896,7 +929,7 @@ class CaretakerChildPage extends StatelessWidget {
       final levelPerformance = data['levelPerformance'];
 
       if (levelPerformance is Map) {
-        final accuracy = _toDouble(
+        final accuracy = CaretakerSessionCard.toDouble(
           levelPerformance['accuracy'],
         );
 
@@ -986,91 +1019,372 @@ class CaretakerChildPage extends StatelessWidget {
       ),
     );
   }
+}
 
-  Widget _buildSessionCard(
-    Map<String, dynamic> data,
+// =============================================================
+// CARETAKER SESSION CARD
+// =============================================================
+
+class CaretakerSessionCard extends StatelessWidget {
+  final Map<String, dynamic> data;
+
+  const CaretakerSessionCard({
+    super.key,
+    required this.data,
+  });
+
+  static int compareByStartedAtDesc(
+    Map<String, dynamic> a,
+    Map<String, dynamic> b,
   ) {
-    final gameName =
-        data['gameName']?.toString() ??
-        data['gameId']?.toString() ??
-        'Unknown Game';
-
-    final gameId =
-        data['gameId']?.toString() ?? '—';
-
-    final status =
-        data['status']?.toString() ?? '—';
-
-    final mode =
-        data['mode']?.toString() ?? '—';
-
-    final startedAt =
-        data['startedAt'];
-
-    String startText = 'Unknown time';
-
-    if (startedAt is Timestamp) {
-      startText = startedAt.toDate().toString();
+    final aStarted = a['startedAt'];
+    final bStarted = b['startedAt'];
+    if (aStarted is Timestamp && bStarted is Timestamp) {
+      return bStarted.compareTo(aStarted);
     }
+    if (aStarted is Timestamp) return -1;
+    if (bStarted is Timestamp) return 1;
+    return 0;
+  }
 
-    final levelPerformance =
-        data['levelPerformance'];
+  static String formatDuration(int? seconds) {
+    if (seconds == null) return '—';
+    final m = seconds ~/ 60;
+    final s = seconds % 60;
+    if (m > 0) {
+      return '${m}m ${s}s';
+    }
+    return '${s}s';
+  }
 
-    String accuracyText = '—';
+  static int? toInt(dynamic value) {
+    if (value == null) return null;
+    if (value is num) return value.toInt();
+    return int.tryParse(value.toString().trim());
+  }
 
+  static double? toDouble(dynamic value) {
+    if (value == null) return null;
+    if (value is num) return value.toDouble();
+    return double.tryParse(value.toString().replaceAll('%', '').trim());
+  }
+
+  static int? getEffectiveMode(Map<String, dynamic> data) {
+    // 1. Authoritative: levelPerformance mode reported by the ESP32
+    final levelPerformance = data['levelPerformance'];
     if (levelPerformance is Map) {
-      final accuracy = _toDouble(
-        levelPerformance['accuracy'],
+      final levelMode = toInt(
+        levelPerformance['mode'] ??
+            levelPerformance['Mode'] ??
+            (levelPerformance['rawData'] is Map
+                ? levelPerformance['rawData']['Mode']
+                : null),
       );
-
-      if (accuracy != null) {
-        accuracyText =
-            '${accuracy.toStringAsFixed(1)}%';
+      if (levelMode != null) {
+        return levelMode;
       }
     }
 
+    // 2. Fallback to top-level session mode
+    return toInt(data['mode']);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final gameName =
+        data['gameName']?.toString() ??
+        data['gameId']?.toString() ??
+        'Pattern Matching';
+
+    final status = data['status']?.toString().toLowerCase() ?? 'active';
+    final isCompleted = status == 'completed';
+    final isInterrupted = status == 'interrupted';
+
+    final modeValue = getEffectiveMode(data);
+    final modeText = modeValue != null ? 'Mode $modeValue' : 'Mode —';
+
+    final startedAt = data['startedAt'];
+    String startText = 'Date unavailable';
+
+    if (startedAt is Timestamp) {
+      final date = startedAt.toDate();
+      final day = date.day.toString().padLeft(2, '0');
+      final month = date.month.toString().padLeft(2, '0');
+      final year = date.year.toString();
+      final hour = date.hour.toString().padLeft(2, '0');
+      final minute = date.minute.toString().padLeft(2, '0');
+      startText = '$day/$month/$year $hour:$minute';
+    }
+
+    final levelPerformance = data['levelPerformance'];
+    final Map<String, dynamic>? level = levelPerformance is Map
+        ? Map<String, dynamic>.from(levelPerformance)
+        : null;
+
+    final double? accuracy = isCompleted && level != null
+        ? toDouble(level['accuracy'] ?? level['Accuracy'])
+        : null;
+
+    final int? correctAttempts = isCompleted && level != null
+        ? toInt(level['correctAttempts'] ?? level['Correct Attempts'])
+        : null;
+
+    final int? wrongAttempts = isCompleted && level != null
+        ? toInt(level['wrongAttempts'] ?? level['Wrong Attempts'])
+        : null;
+
+    final int? totalPatterns = isCompleted && level != null
+        ? toInt(level['totalPatterns'] ?? level['Total Patterns'])
+        : null;
+
+    final int? completionTime = isCompleted && level != null
+        ? toInt(level['totalCompletionTime'] ?? level['Total Completion Time'])
+        : null;
+
+    final String accuracyDisplay = accuracy != null
+        ? '${accuracy.toStringAsFixed(1)}%'
+        : (isCompleted
+            ? '—'
+            : (isInterrupted ? 'Interrupted' : 'In progress'));
+
+    final String timeDisplay = formatDuration(completionTime);
+
     return Card(
       elevation: 0,
-      margin: const EdgeInsets.only(bottom: 12),
-      child: ListTile(
-        contentPadding: const EdgeInsets.all(18),
-        leading: const CircleAvatar(
-          child: Icon(Icons.games),
+      margin: const EdgeInsets.only(bottom: 14),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: isCompleted
+              ? Colors.transparent
+              : (isInterrupted ? Colors.orange.shade300 : Colors.amber.shade200),
+          width: isCompleted ? 0 : 1,
         ),
-        title: Text(
-          gameName,
-          style: const TextStyle(
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        subtitle: Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Game ID: $gameId'),
-              Text('Mode: $mode'),
-              Text('Status: $status'),
-              Text('Started: $startText'),
-              Text('Accuracy: $accuracyText'),
-            ],
-          ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const CircleAvatar(
+                  backgroundColor: Color(0xFFEAF0FF),
+                  child: Icon(
+                    Icons.sports_esports_outlined,
+                    color: Color(0xFF3F6FF5),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        gameName,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 17,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        startText,
+                        style: const TextStyle(
+                          color: Colors.black54,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      accuracyDisplay,
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        color: accuracy != null
+                            ? (accuracy >= 80
+                                ? Colors.green.shade700
+                                : accuracy >= 50
+                                    ? Colors.orange.shade800
+                                    : Colors.red.shade700)
+                            : (isInterrupted
+                                ? Colors.orange.shade800
+                                : Colors.black54),
+                      ),
+                    ),
+                    Text(
+                      isCompleted ? 'Accuracy' : 'Status',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Colors.black45,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _metricBadge(
+                  icon: Icons.tune,
+                  label: modeText,
+                  color: const Color(0xFF3F6FF5),
+                ),
+                _statusBadge(status),
+                if (isCompleted && level != null) ...[
+                  _metricBadge(
+                    icon: Icons.check_circle_outline,
+                    label: '${correctAttempts ?? '—'} correct',
+                    color: Colors.green.shade700,
+                  ),
+                  _metricBadge(
+                    icon: Icons.cancel_outlined,
+                    label: '${wrongAttempts ?? '—'} mistakes',
+                    color: Colors.red.shade700,
+                  ),
+                  _metricBadge(
+                    icon: Icons.grid_view,
+                    label: '${totalPatterns ?? '—'} patterns',
+                    color: Colors.indigo.shade600,
+                  ),
+                  _metricBadge(
+                    icon: Icons.timer_outlined,
+                    label: timeDisplay,
+                    color: Colors.teal.shade700,
+                  ),
+                ] else if (isInterrupted) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.orange.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.warning_amber_rounded,
+                          size: 14,
+                          color: Colors.orange.shade800,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          'Session interrupted',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.orange.shade800,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else if (!isCompleted) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'Session in progress',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.amber.shade900,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
         ),
       ),
     );
   }
 
-  double? _toDouble(dynamic value) {
-    if (value == null) {
-      return null;
+  Widget _metricBadge({
+    required IconData icon,
+    required String label,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _statusBadge(String status) {
+    final s = status.toLowerCase();
+    Color bg;
+    Color fg;
+    String label;
+
+    if (s == 'completed') {
+      bg = Colors.green.shade50;
+      fg = Colors.green.shade700;
+      label = 'Completed';
+    } else if (s == 'interrupted') {
+      bg = Colors.orange.shade50;
+      fg = Colors.orange.shade800;
+      label = 'Interrupted';
+    } else if (s == 'active') {
+      bg = Colors.blue.shade50;
+      fg = const Color(0xFF3F6FF5);
+      label = 'Active';
+    } else {
+      bg = Colors.grey.shade100;
+      fg = Colors.black54;
+      label = status;
     }
 
-    if (value is num) {
-      return value.toDouble();
-    }
-
-    return double.tryParse(
-      value.toString().replaceAll('%', '').trim(),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: fg,
+        ),
+      ),
     );
   }
 }
@@ -1109,6 +1423,8 @@ class _CaretakerGamesPageState
       PerformanceService();
 
   bool _connecting = false;
+  bool _isCleaningUp = false;
+  bool _isHandlingDisconnect = false;
 
   String _connectionStatus =
       'Ready to connect';
@@ -1122,11 +1438,15 @@ class _CaretakerGamesPageState
 
   @override
   void dispose() {
+    _bleService.setOnUnexpectedDisconnect(null);
     _cleanupBluetooth();
     super.dispose();
   }
 
   Future<void> _cleanupBluetooth() async {
+    if (_isCleaningUp) return;
+    _isCleaningUp = true;
+
     try {
       await _bleService.disconnect();
     } catch (e) {
@@ -1136,15 +1456,57 @@ class _CaretakerGamesPageState
     }
 
     try {
-      if (_performanceService
-          .hasActiveSession) {
-        await _performanceService
-            .endSession();
+      if (_performanceService.hasActiveSession) {
+        await _performanceService.endSession(interrupted: true);
       }
     } catch (e) {
       debugPrint(
         'Session cleanup error: $e',
       );
+    } finally {
+      _isCleaningUp = false;
+    }
+  }
+
+  Future<void> _handleUnexpectedDisconnect() async {
+    if (_isHandlingDisconnect) return;
+    _isHandlingDisconnect = true;
+
+    try {
+      try {
+        await _bleService.disconnect();
+      } catch (_) {}
+
+      bool sessionWasInterrupted = false;
+      if (_performanceService.hasActiveSession) {
+        try {
+          await _performanceService.endSession(interrupted: true);
+          sessionWasInterrupted = true;
+        } catch (e) {
+          debugPrint('Error finalizing interrupted session on disconnect: $e');
+        }
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        _connecting = false;
+        _connectionStatus = 'Device disconnected unexpectedly.';
+      });
+
+      final message = sessionWasInterrupted
+          ? 'Device disconnected unexpectedly. Active session saved as interrupted. You can reconnect when ready.'
+          : 'Device disconnected unexpectedly. You can reconnect when ready.';
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 5),
+          backgroundColor: Colors.orange,
+        ),
+      );
+    } finally {
+      _isHandlingDisconnect = false;
     }
   }
 
@@ -1180,6 +1542,34 @@ class _CaretakerGamesPageState
               ),
 
               const SizedBox(height: 6),
+
+              if (widget.childId.trim().isEmpty) ...[
+                Container(
+                  margin: const EdgeInsets.only(top: 10, bottom: 10),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade50,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.red.shade200),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.warning_amber_rounded, color: Colors.red),
+                      SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'No valid child selected. Please return and select a child before starting gameplay.',
+                          style: TextStyle(
+                            color: Colors.red,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
 
               const Text(
                 'Select a game and connect the ATL '
@@ -1621,6 +2011,29 @@ class _CaretakerGamesPageState
       return;
     }
 
+    final trimmedChildId = widget.childId.trim();
+    if (trimmedChildId.isEmpty) {
+      setState(() {
+        _connectionStatus = 'Cannot start game: No child selected';
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('A valid child must be selected before starting gameplay.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+      return;
+    }
+
+    _performanceService.setSessionContext(
+      childId: trimmedChildId,
+      caretakerId: widget.caretakerId.trim(),
+      gameId: gameId.trim(),
+      gameName: gameName.trim(),
+    );
+
     setState(() {
       _connecting = true;
       _selectedGameId = gameId;
@@ -1630,6 +2043,16 @@ class _CaretakerGamesPageState
     });
 
     try {
+      // Clear any previous disconnect callback during setup
+      _bleService.setOnUnexpectedDisconnect(null);
+
+      // If there was an unfinalized session from a previous disconnect, finalize it now
+      if (_performanceService.hasActiveSession) {
+        try {
+          await _performanceService.endSession(interrupted: true);
+        } catch (_) {}
+      }
+
       // -----------------------------------------------------
       // SCAN
       // -----------------------------------------------------
@@ -1662,6 +2085,11 @@ class _CaretakerGamesPageState
         device,
       );
 
+      // Only listen for unexpected disconnections AFTER a confirmed connection
+      _bleService.setOnUnexpectedDisconnect(() {
+        _handleUnexpectedDisconnect();
+      });
+
       if (!mounted) {
         return;
       }
@@ -1691,7 +2119,7 @@ class _CaretakerGamesPageState
       // -----------------------------------------------------
 
       debugPrint('===== SESSION METADATA =====');
-      debugPrint('Child ID: ${widget.childId}');
+      debugPrint('Child ID: $trimmedChildId');
       debugPrint('Caretaker ID: ${widget.caretakerId}');
       debugPrint('Game ID: $gameId');
       debugPrint('Game Name: $gameName');
@@ -1702,8 +2130,8 @@ class _CaretakerGamesPageState
             device.platformName.isNotEmpty
                 ? device.platformName
                 : 'ATL Device',
-        childId: widget.childId,
-        caretakerId: widget.caretakerId,
+        childId: trimmedChildId,
+        caretakerId: widget.caretakerId.trim(),
         gameId: gameId,
         gameName: gameName,
       );
@@ -1819,25 +2247,36 @@ class _CaretakerGamesPageState
             }
 
             // ===============================================
-            // START
+            // START / MODE
             // ===============================================
 
-            else if (type == 'START') {
+            else if (type == 'START' || type == 'MODE') {
               debugPrint(
-                'START received. '
+                '$type received. '
                 'Mode: ${parsed['mode']}',
               );
-            }
 
-            // ===============================================
-            // MODE
-            // ===============================================
+              final int? incomingMode = parsed['mode'] is int
+                  ? parsed['mode'] as int
+                  : int.tryParse(parsed['mode']?.toString() ?? '');
 
-            else if (type == 'MODE') {
-              debugPrint(
-                'MODE received. '
-                'Mode: ${parsed['mode']}',
-              );
+              if (_performanceService.hasActiveSession) {
+                if (incomingMode != null) {
+                  await _performanceService.updateMode(incomingMode);
+                }
+              } else {
+                final int sessionMode = incomingMode ?? 1;
+                await _performanceService.startSession(
+                  mode: sessionMode,
+                  deviceName: device.platformName.isNotEmpty
+                      ? device.platformName
+                      : 'ATL Device',
+                  childId: trimmedChildId,
+                  caretakerId: widget.caretakerId.trim(),
+                  gameId: gameId,
+                  gameName: gameName,
+                );
+              }
             }
 
             // ===============================================
@@ -1905,6 +2344,8 @@ class _CaretakerGamesPageState
         'GAME CONNECTION ERROR: $e',
       );
 
+      _bleService.setOnUnexpectedDisconnect(null);
+
       try {
         await _bleService.disconnect();
       } catch (_) {}
@@ -1913,7 +2354,7 @@ class _CaretakerGamesPageState
           .hasActiveSession) {
         try {
           await _performanceService
-              .endSession();
+              .endSession(interrupted: true);
         } catch (_) {}
       }
 
@@ -1945,9 +2386,10 @@ class _CaretakerGamesPageState
   // =========================================================
 
   Future<void> _finishGame() async {
-    if (_connecting) {
+    if (_connecting || _isCleaningUp) {
       return;
     }
+    _isCleaningUp = true;
 
     setState(() {
       _connectionStatus =
@@ -1955,6 +2397,8 @@ class _CaretakerGamesPageState
     });
 
     try {
+      _bleService.setOnUnexpectedDisconnect(null);
+
       // Disconnect BLE first.
       await _bleService.disconnect();
 
@@ -1973,7 +2417,7 @@ class _CaretakerGamesPageState
         _selectedGameId = null;
         _selectedGameName = null;
         _connectionStatus =
-            'Game completed';
+            'Game finished';
         _connecting = false;
       });
 
@@ -1981,7 +2425,7 @@ class _CaretakerGamesPageState
           .showSnackBar(
         const SnackBar(
           content: Text(
-            'Game completed and performance saved.',
+            'Game finished and performance saved.',
           ),
         ),
       );
@@ -2008,6 +2452,8 @@ class _CaretakerGamesPageState
           ),
         ),
       );
+    } finally {
+      _isCleaningUp = false;
     }
   }
 }

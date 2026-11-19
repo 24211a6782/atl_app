@@ -42,7 +42,20 @@ class MyApp extends StatelessWidget {
 }
 
 class BluetoothPage extends StatefulWidget {
-  const BluetoothPage({super.key});
+  final String? childId;
+  final String? childName;
+  final String? caretakerId;
+  final String? gameId;
+  final String? gameName;
+
+  const BluetoothPage({
+    super.key,
+    this.childId,
+    this.childName,
+    this.caretakerId,
+    this.gameId,
+    this.gameName,
+  });
 
   @override
   State<BluetoothPage> createState() => _BluetoothPageState();
@@ -57,6 +70,19 @@ class _BluetoothPageState extends State<BluetoothPage> {
 
   final PerformanceService performanceService =
       PerformanceService();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.childId != null && widget.childId!.trim().isNotEmpty) {
+      performanceService.setSessionContext(
+        childId: widget.childId,
+        caretakerId: widget.caretakerId,
+        gameId: widget.gameId,
+        gameName: widget.gameName,
+      );
+    }
+  }
 
   // ---------------------------------------------------------
   // UI STATE
@@ -154,14 +180,34 @@ class _BluetoothPageState extends State<BluetoothPage> {
       // -----------------------------------------------------
 
       case 'MODE':
-        await performanceService.startSession(
-          mode: data['mode'],
-          deviceName: 'PatternMatchingGame',
-        );
+        final effectiveChildId =
+            widget.childId?.trim() ?? performanceService.currentChildId;
+        if (effectiveChildId == null || effectiveChildId.isEmpty) {
+          debugPrint(
+            'Firestore: Cannot start session from MODE. No child selected.',
+          );
+          break;
+        }
 
-        debugPrint(
-          'Firestore: New session created.',
-        );
+        if (performanceService.hasActiveSession) {
+          final m = data['mode'];
+          if (m is int) {
+            await performanceService.updateMode(m);
+          }
+        } else {
+          await performanceService.startSession(
+            mode: data['mode'],
+            deviceName: 'PatternMatchingGame',
+            childId: effectiveChildId,
+            caretakerId: widget.caretakerId,
+            gameId: widget.gameId,
+            gameName: widget.gameName,
+          );
+
+          debugPrint(
+            'Firestore: New session created for child: $effectiveChildId.',
+          );
+        }
 
         break;
 
@@ -174,15 +220,35 @@ class _BluetoothPageState extends State<BluetoothPage> {
           'Game started for mode ${data['mode']}',
         );
 
-        // Create a session if MODE was missed.
-        await performanceService.startSession(
-          mode: data['mode'],
-          deviceName: 'PatternMatchingGame',
-        );
+        final effectiveChildId =
+            widget.childId?.trim() ?? performanceService.currentChildId;
+        if (effectiveChildId == null || effectiveChildId.isEmpty) {
+          debugPrint(
+            'Firestore: Cannot start session from START. No child selected.',
+          );
+          break;
+        }
 
-        debugPrint(
-          'Firestore: Session ready for game.',
-        );
+        if (performanceService.hasActiveSession) {
+          final m = data['mode'];
+          if (m is int) {
+            await performanceService.updateMode(m);
+          }
+        } else {
+          // Create a session if MODE was missed.
+          await performanceService.startSession(
+            mode: data['mode'],
+            deviceName: 'PatternMatchingGame',
+            childId: effectiveChildId,
+            caretakerId: widget.caretakerId,
+            gameId: widget.gameId,
+            gameName: widget.gameName,
+          );
+
+          debugPrint(
+            'Firestore: Session ready for game (child: $effectiveChildId).',
+          );
+        }
 
         break;
 
@@ -413,6 +479,24 @@ ${data['raw']}
   // ---------------------------------------------------------
 
   Future<void> scanAndConnect() async {
+    final effectiveChildId =
+        widget.childId?.trim() ?? performanceService.currentChildId;
+    if (effectiveChildId == null || effectiveChildId.isEmpty) {
+      if (!mounted) return;
+      setState(() {
+        status = 'Cannot start game: No child selected';
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'A valid child must be selected before starting gameplay.',
+          ),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
     final permissionsGranted =
         await requestBluetoothPermissions();
 

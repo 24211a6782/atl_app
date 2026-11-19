@@ -3,8 +3,13 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 
 class PerformanceService {
-  final FirebaseFirestore _firestore =
-      FirebaseFirestore.instance;
+  final FirebaseFirestore? _firestoreOverride;
+  final FirebaseAuth? _authOverride;
+
+  FirebaseFirestore get _firestore =>
+      _firestoreOverride ?? FirebaseFirestore.instance;
+  FirebaseAuth get _auth =>
+      _authOverride ?? FirebaseAuth.instance;
 
   DocumentReference<Map<String, dynamic>>? _sessionRef;
 
@@ -16,6 +21,19 @@ class PerformanceService {
   String? _caretakerId;
   String? _gameId;
   String? _gameName;
+  int? _mode;
+
+  bool _isCompleted = false;
+  bool _isFinalizing = false;
+
+  bool get isCompleted => _isCompleted;
+  bool get isFinalizing => _isFinalizing;
+
+  PerformanceService({
+    FirebaseFirestore? firestore,
+    FirebaseAuth? auth,
+  })  : _firestoreOverride = firestore,
+        _authOverride = auth;
 
   // ---------------------------------------------------------
   // START A NEW SESSION
@@ -29,46 +47,65 @@ class PerformanceService {
     String? gameId,
     String? gameName,
   }) async {
+    if (_isFinalizing) {
+      debugPrint(
+        'Firestore: Cannot start session while finalization is in progress.',
+      );
+      throw StateError(
+        'Cannot start a new session while finalization is in progress.',
+      );
+    }
+
     if (_sessionRef != null) {
-      print(
+      debugPrint(
         'Firestore: Session already active: ${_sessionRef!.id}',
       );
       return;
     }
 
-    final effectiveCaretakerId =
-      caretakerId ?? FirebaseAuth.instance.currentUser?.uid;
+    final effectiveChildId = _cleanValue(childId) ?? _childId;
+    if (effectiveChildId == null || effectiveChildId.isEmpty) {
+      debugPrint('Firestore: Cannot start session without a valid childId.');
+      throw ArgumentError(
+        'A valid childId is required to start a game session.',
+      );
+    }
+
+    final effectiveCaretakerId = _cleanValue(caretakerId) ??
+        _caretakerId ??
+        _auth.currentUser?.uid;
+    final effectiveGameId = _cleanValue(gameId) ?? _gameId;
+    final effectiveGameName = _cleanValue(gameName) ?? _gameName;
+
     final sessionRef = _firestore.collection('sessions').doc();
 
     final sessionData = <String, dynamic>{
+      'childId': effectiveChildId,
       'mode': mode,
       'deviceName': deviceName,
       'startedAt': FieldValue.serverTimestamp(),
       'status': 'active',
     };
 
-    if (childId != null && childId.isNotEmpty) {
-      sessionData['childId'] = childId;
-    }
-
     if (effectiveCaretakerId != null && effectiveCaretakerId.isNotEmpty) {
       sessionData['caretakerId'] = effectiveCaretakerId;
     }
 
-    if (gameId != null && gameId.isNotEmpty) {
-      sessionData['gameId'] = gameId;
+    if (effectiveGameId != null && effectiveGameId.isNotEmpty) {
+      sessionData['gameId'] = effectiveGameId;
     }
 
-    if (gameName != null && gameName.isNotEmpty) {
-      sessionData['gameName'] = gameName;
+    if (effectiveGameName != null && effectiveGameName.isNotEmpty) {
+      sessionData['gameName'] = effectiveGameName;
     }
 
     await sessionRef.set(sessionData);
     _sessionRef = sessionRef;
-    _childId = childId;
+    _childId = effectiveChildId;
     _caretakerId = effectiveCaretakerId;
-    _gameId = gameId;
-    _gameName = gameName;
+    _gameId = effectiveGameId;
+    _gameName = effectiveGameName;
+    _mode = mode;
   }
 
   Future<void> createTestSession() async {
@@ -241,27 +278,62 @@ class PerformanceService {
       'rawData': Map<String, dynamic>.from(data),
     };
 
-    await _sessionRef!.set({
+    final dynamic rawMode = data['Mode'] ?? data['mode'];
+    final int? authoritativeMode = rawMode is int
+        ? rawMode
+        : (rawMode is num
+            ? rawMode.toInt()
+            : int.tryParse(rawMode?.toString().trim() ?? ''));
+
+    final Map<String, dynamic> sessionUpdate = {
       'levelPerformance': levelPerformance,
-
-      // This allows the Admin/Caretaker analytics
-      // to quickly identify completed sessions.
-      'completedAt':
-          FieldValue.serverTimestamp(),
-
+      'completedAt': FieldValue.serverTimestamp(),
       'status': 'completed',
-    }, SetOptions(merge: true));
+    };
+
+    if (authoritativeMode != null) {
+      sessionUpdate['mode'] = authoritativeMode;
+      _mode = authoritativeMode;
+    }
+
+    await _sessionRef!.set(sessionUpdate, SetOptions(merge: true));
+
+    // ONLY mark completed after Firestore write succeeds
+    _isCompleted = true;
 
     debugPrint(
-      'Firestore: Level performance saved.',
+      'Firestore: Level performance saved with authoritative mode: $authoritativeMode.',
     );
+  }
+
+  // ---------------------------------------------------------
+  // UPDATE ACTIVE SESSION MODE
+  // ---------------------------------------------------------
+
+  Future<void> updateMode(int mode) async {
+    if (_sessionRef == null) {
+      debugPrint('Firestore: No active session to update mode.');
+      return;
+    }
+
+    _mode = mode;
+
+    try {
+      await _sessionRef!.set({
+        'mode': mode,
+      }, SetOptions(merge: true));
+
+      debugPrint('Firestore: Active session mode updated to $mode.');
+    } catch (e) {
+      debugPrint('Firestore: Failed to update session mode: $e');
+    }
   }
 
   // ---------------------------------------------------------
   // END SESSION
   // ---------------------------------------------------------
 
-  Future<void> endSession() async {
+  Future<void> endSession({bool interrupted = false}) async {
     if (_sessionRef == null) {
       debugPrint(
         'Firestore: No active session to end.',
@@ -269,25 +341,41 @@ class PerformanceService {
       return;
     }
 
-    final DocumentReference<Map<String, dynamic>>
-        session = _sessionRef!;
+    if (_isFinalizing) {
+      debugPrint(
+        'Firestore: Finalization already in progress for ${_sessionRef!.id}.',
+      );
+      return;
+    }
 
-    await session.set({
-      'endedAt':
-          FieldValue.serverTimestamp(),
-      'status': 'completed',
-    }, SetOptions(merge: true));
+    _isFinalizing = true;
+    final DocumentReference<Map<String, dynamic>> session = _sessionRef!;
 
-    debugPrint(
-      'Firestore: Session ended: ${session.id}',
-    );
+    try {
+      // If saveLevelPerformance succeeded, status is already completed and must stay completed.
+      // If game ended before level completion (or interrupted is requested), mark as interrupted.
+      final String finalStatus = _isCompleted ? 'completed' : 'interrupted';
 
-    // Clear local session information.
-    _sessionRef = null;
-    _childId = null;
-    _caretakerId = null;
-    _gameId = null;
-    _gameName = null;
+      await session.set({
+        'endedAt': FieldValue.serverTimestamp(),
+        'status': finalStatus,
+      }, SetOptions(merge: true));
+
+      debugPrint(
+        'Firestore: Session ended: ${session.id} with status: $finalStatus',
+      );
+
+      // ONLY on success: clear active session reference and status
+      _sessionRef = null;
+      _mode = null;
+      _isCompleted = false;
+    } catch (e) {
+      debugPrint('Firestore: Failed to finalize session: $e');
+      // Do NOT discard _sessionRef on error to allow retry
+      rethrow;
+    } finally {
+      _isFinalizing = false;
+    }
   }
 
   // ---------------------------------------------------------
@@ -344,6 +432,19 @@ class PerformanceService {
 
   String? get currentGameName {
     return _gameName;
+  }
+
+  int? get currentMode {
+    return _mode;
+  }
+
+  @visibleForTesting
+  void setMockSessionRef(
+    DocumentReference<Map<String, dynamic>>? ref, {
+    bool isCompleted = false,
+  }) {
+    _sessionRef = ref;
+    _isCompleted = isCompleted;
   }
 
   // ---------------------------------------------------------
