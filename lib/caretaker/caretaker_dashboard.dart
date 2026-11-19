@@ -8,6 +8,7 @@ import '../ble_service.dart';
 import '../performance_service.dart';
 import '../login_page.dart';
 import 'pattern_matching_trend_dashboard.dart';
+import 'pattern_session_detail_page.dart';
 
 class CaretakerDashboard extends StatefulWidget {
   final Map<String, dynamic> profile;
@@ -800,11 +801,30 @@ class CaretakerChildPage extends StatelessWidget {
                   if (sessions.isEmpty)
                     _buildNoSessions()
                   else
-                    ...sessions.map(
-                      (session) => CaretakerSessionCard(
-                        data: session.data(),
-                      ),
-                    ),
+                    ...sessions.map((session) {
+                      final sessionData = session.data();
+                      final isPattern = PatternTrendCalculator.isPatternMatchingSession(sessionData);
+
+                      return CaretakerSessionCard(
+                        sessionId: session.id,
+                        childName: childName,
+                        data: sessionData,
+                        onTap: isPattern
+                            ? () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => PatternSessionDetailPage(
+                                      sessionId: session.id,
+                                      sessionData: sessionData,
+                                      childName: childName,
+                                    ),
+                                  ),
+                                );
+                              }
+                            : null,
+                      );
+                    }),
 
                   const SizedBox(height: 20),
 
@@ -1027,10 +1047,16 @@ class CaretakerChildPage extends StatelessWidget {
 
 class CaretakerSessionCard extends StatelessWidget {
   final Map<String, dynamic> data;
+  final String? sessionId;
+  final String? childName;
+  final VoidCallback? onTap;
 
   const CaretakerSessionCard({
     super.key,
     required this.data,
+    this.sessionId,
+    this.childName,
+    this.onTap,
   });
 
   static int compareByStartedAtDesc(
@@ -1149,6 +1175,23 @@ class CaretakerSessionCard extends StatelessWidget {
 
     final String timeDisplay = formatDuration(completionTime);
 
+    final isPatternMatching = PatternTrendCalculator.isPatternMatchingSession(data);
+    VoidCallback? effectiveOnTap = onTap;
+    if (effectiveOnTap == null && isPatternMatching && sessionId != null) {
+      effectiveOnTap = () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => PatternSessionDetailPage(
+              sessionId: sessionId!,
+              sessionData: data,
+              childName: childName,
+            ),
+          ),
+        );
+      };
+    }
+
     return Card(
       elevation: 0,
       margin: const EdgeInsets.only(bottom: 14),
@@ -1161,11 +1204,14 @@ class CaretakerSessionCard extends StatelessWidget {
           width: isCompleted ? 0 : 1,
         ),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+      child: InkWell(
+        onTap: effectiveOnTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
             Row(
               children: [
                 const CircleAvatar(
@@ -1226,6 +1272,14 @@ class CaretakerSessionCard extends StatelessWidget {
                     ),
                   ],
                 ),
+                if (effectiveOnTap != null) ...[
+                  const SizedBox(width: 6),
+                  const Icon(
+                    Icons.chevron_right,
+                    color: Colors.black26,
+                    size: 22,
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: 16),
@@ -1312,10 +1366,33 @@ class CaretakerSessionCard extends StatelessWidget {
                 ],
               ],
             ),
+            if (effectiveOnTap != null) ...[
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  Text(
+                    'View Pattern Details',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Theme.of(context).primaryColor,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.arrow_forward_ios,
+                    size: 11,
+                    color: Theme.of(context).primaryColor,
+                  ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
-    );
+    ),
+  );
   }
 
   Widget _metricBadge({

@@ -15,6 +15,7 @@ import 'package:atl_app/ble_message_parser.dart';
 import 'package:atl_app/ble_service.dart';
 import 'package:atl_app/caretaker/caretaker_dashboard.dart';
 import 'package:atl_app/caretaker/pattern_matching_trend_dashboard.dart';
+import 'package:atl_app/caretaker/pattern_session_detail_page.dart';
 import 'package:atl_app/performance_service.dart';
 
 void main() {
@@ -1088,6 +1089,338 @@ void main() {
       // Calling endSession when no session exists safely no-ops without error or writes
       await service.endSession(interrupted: true);
       expect(service.hasActiveSession, isFalse);
+    });
+  });
+
+  group('PatternSessionDetailPage and Phase 3A Analytics tests', () {
+    testWidgets('Navigation from Pattern Matching card works and non-pattern card is not tappable',
+        (WidgetTester tester) async {
+      final patternSession = {
+        'gameName': 'Pattern Matching',
+        'status': 'completed',
+        'mode': 1,
+        'startedAt': Timestamp.fromDate(DateTime(2026, 11, 19, 14, 0)),
+        'levelPerformance': {
+          'Mode': 1,
+          'accuracy': 85.0,
+          'wrongAttempts': 3,
+          'totalPatterns': 5,
+          'totalCompletionTime': 60,
+        },
+      };
+
+      final otherSession = {
+        'gameName': 'Sound Game',
+        'status': 'completed',
+        'mode': 1,
+        'startedAt': Timestamp.fromDate(DateTime(2026, 11, 19, 15, 0)),
+      };
+
+      // 1. Render Pattern Matching card with navigation enabled
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CaretakerSessionCard(
+              sessionId: 'sess_pm_1',
+              childName: 'Aarav',
+              data: patternSession,
+            ),
+          ),
+        ),
+      );
+
+      // Verify Pattern Matching card shows navigation affordance
+      expect(find.text('View Pattern Details'), findsOneWidget);
+
+      // Tap card
+      await tester.tap(find.text('View Pattern Details'));
+      await tester.pumpAndSettle();
+
+      // Verified: Navigated to PatternSessionDetailPage
+      expect(find.byType(PatternSessionDetailPage), findsOneWidget);
+      expect(find.text('Aarav — Session Details'), findsOneWidget);
+
+      // 2. Render other game card
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CaretakerSessionCard(
+              sessionId: 'sess_other_1',
+              childName: 'Aarav',
+              data: otherSession,
+            ),
+          ),
+        ),
+      );
+
+      // Verified: Non-pattern game does not show pattern detail navigation
+      expect(find.text('View Pattern Details'), findsNothing);
+    });
+
+    testWidgets('Correct pattern ordering and chart rendering with authoritative session accuracy',
+        (WidgetTester tester) async {
+      final sessionData = {
+        'gameName': 'Pattern Matching',
+        'status': 'completed',
+        'mode': 1,
+        'startedAt': Timestamp.fromDate(DateTime(2026, 11, 19, 10, 0)),
+        'levelPerformance': {
+          'Mode': 1,
+          'accuracy': 88.5, // Authoritative session accuracy
+          'wrongAttempts': 2,
+          'totalPatterns': 3,
+          'totalCompletionTime': 45,
+        },
+      };
+
+      // Unordered stream of pattern subcollection documents: P3, P1, P2
+      final unorderedPatterns = [
+        {
+          'id': 'pattern_3',
+          'patternNumber': 3,
+          'accuracy': 100.0,
+          'correctAttempts': 4,
+          'wrongAttempts': 0,
+          'totalAttempts': 4,
+          'completionTime': 12,
+        },
+        {
+          'id': 'pattern_1',
+          'patternNumber': 1,
+          'accuracy': 75.0,
+          'correctAttempts': 3,
+          'wrongAttempts': 1,
+          'totalAttempts': 4,
+          'completionTime': 15,
+        },
+        {
+          'id': 'pattern_2',
+          'patternNumber': 2,
+          'accuracy': 90.0,
+          'correctAttempts': 4,
+          'wrongAttempts': 1,
+          'totalAttempts': 5,
+          'completionTime': 18,
+        },
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PatternSessionDetailPage(
+            sessionId: 'sess_test_1',
+            sessionData: sessionData,
+            childName: 'Priya',
+            patternsStream: Stream.value(unorderedPatterns),
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      // Verified: Authoritative accuracy from levelPerformance is displayed
+      expect(find.text('88.5%'), findsOneWidget);
+      expect(find.text('Authoritative Accuracy'), findsOneWidget);
+      expect(find.text('Total Mistakes'), findsOneWidget);
+      expect(find.text('2'), findsWidgets); // Authoritative mistakes and chart axis value
+
+      // Verified: All 3 charts rendered
+      expect(find.text('Accuracy per Pattern'), findsOneWidget);
+      expect(find.text('Mistakes per Pattern'), findsOneWidget);
+      expect(find.text('Completion Time per Pattern'), findsOneWidget);
+      expect(find.byType(BarChart), findsNWidgets(3));
+
+      // Verified: Patterns list sorted chronologically P1 -> P2 -> P3
+      expect(find.text('Pattern 1'), findsOneWidget);
+      expect(find.text('Pattern 2'), findsOneWidget);
+      expect(find.text('Pattern 3'), findsOneWidget);
+
+      final p1Finder = find.text('Pattern 1');
+      final p2Finder = find.text('Pattern 2');
+      final p3Finder = find.text('Pattern 3');
+
+      expect(tester.getTopLeft(p1Finder).dy < tester.getTopLeft(p2Finder).dy, isTrue);
+      expect(tester.getTopLeft(p2Finder).dy < tester.getTopLeft(p3Finder).dy, isTrue);
+    });
+
+    testWidgets('Correct historical Mode 2 resolution for mismatched sessions',
+        (WidgetTester tester) async {
+      // Historical session with top-level mode: 1 but authoritative levelPerformance: Mode: 2
+      final historicalData = {
+        'gameName': 'Pattern Matching',
+        'status': 'completed',
+        'mode': 1, // top-level mismatched
+        'startedAt': Timestamp.fromDate(DateTime(2026, 11, 10, 10, 0)),
+        'levelPerformance': {
+          'Mode': 2, // Authoritative Mode 2
+          'accuracy': 95.0,
+          'wrongAttempts': 1,
+          'totalPatterns': 2,
+          'totalCompletionTime': 30,
+        },
+      };
+
+      final patterns = [
+        {
+          'id': 'pattern_1',
+          'patternNumber': 1,
+          'mode': 2,
+          'accuracy': 90.0,
+          'wrongAttempts': 1,
+          'correctAttempts': 4,
+          'totalAttempts': 5,
+          'completionTime': 14,
+        },
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PatternSessionDetailPage(
+            sessionId: 'sess_hist_1',
+            sessionData: historicalData,
+            patternsStream: Stream.value(patterns),
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      // Verified: Displays Mode 2, NOT Mode 1
+      expect(find.text('Mode 2'), findsWidgets);
+      expect(find.text('Mode 1'), findsNothing);
+    });
+
+    testWidgets('Empty pattern collection renders graceful empty state',
+        (WidgetTester tester) async {
+      final sessionData = {
+        'gameName': 'Pattern Matching',
+        'status': 'completed',
+        'mode': 1,
+        'levelPerformance': null,
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PatternSessionDetailPage(
+            sessionId: 'sess_empty_1',
+            sessionData: sessionData,
+            patternsStream: Stream.value([]),
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      // Verified: Shows empty state without charts
+      expect(find.text('No Pattern Records Found'), findsOneWidget);
+      expect(find.byType(BarChart), findsNothing);
+    });
+
+    testWidgets('Interrupted session renders partial pattern results without false zeroes',
+        (WidgetTester tester) async {
+      final interruptedSession = {
+        'gameName': 'Pattern Matching',
+        'status': 'interrupted',
+        'mode': 2,
+        'startedAt': Timestamp.fromDate(DateTime(2026, 11, 19, 11, 0)),
+        'levelPerformance': null, // No completed level performance
+      };
+
+      final partialPatterns = [
+        {
+          'id': 'pattern_1',
+          'patternNumber': 1,
+          'accuracy': 100.0,
+          'correctAttempts': 4,
+          'wrongAttempts': 0,
+          'totalAttempts': 4,
+          'completionTime': 10,
+        },
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PatternSessionDetailPage(
+            sessionId: 'sess_int_1',
+            sessionData: interruptedSession,
+            patternsStream: Stream.value(partialPatterns),
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      // Verified: Interrupted notice displayed
+      expect(find.text('Session Interrupted'), findsOneWidget);
+      expect(find.text('Interrupted'), findsWidgets);
+
+      // Verified: Does NOT show 0.0% for overall session accuracy
+      expect(find.text('0.0%'), findsNothing);
+
+      // Verified: Partial pattern is displayed
+      expect(find.text('Pattern 1'), findsOneWidget);
+      expect(find.text('100.0%'), findsOneWidget);
+    });
+
+    testWidgets('Missing or malformed metrics handled gracefully',
+        (WidgetTester tester) async {
+      final sessionData = {
+        'gameName': 'Pattern Matching',
+        'status': 'active',
+        'mode': null,
+      };
+
+      final malformedPatterns = [
+        {
+          'id': 'pattern_bad',
+          'patternNumber': null,
+          'accuracy': null,
+          'correctAttempts': null,
+          'wrongAttempts': null,
+          'totalAttempts': null,
+          'completionTime': null,
+        },
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PatternSessionDetailPage(
+            sessionId: 'sess_malformed_1',
+            sessionData: sessionData,
+            patternsStream: Stream.value(malformedPatterns),
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      // Verified: Defaults cleanly without crash
+      expect(find.text('Pattern 1'), findsOneWidget);
+      expect(find.text('—'), findsWidgets);
+    });
+
+    testWidgets('Firestore read error surfaces graceful error card',
+        (WidgetTester tester) async {
+      final sessionData = {
+        'gameName': 'Pattern Matching',
+        'status': 'completed',
+        'mode': 1,
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PatternSessionDetailPage(
+            sessionId: 'sess_err_1',
+            sessionData: sessionData,
+            patternsStream: Stream.error(Exception('Permission denied')),
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      // Verified: Displays friendly error state
+      expect(find.text('Failed to Load Pattern Records'), findsOneWidget);
+      expect(find.textContaining('Permission denied'), findsOneWidget);
     });
   });
 }
